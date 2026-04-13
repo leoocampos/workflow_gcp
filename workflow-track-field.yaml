@@ -1,0 +1,133 @@
+main:
+  steps:
+    - init:
+        assign:
+          - vendas_res: null
+          - vendedores_res: null
+          - project_id: ${sys.get_env("GOOGLE_CLOUD_PROJECT_ID")}
+          - url_transfer: "https://function-file-transfer-804705767212.europe-west1.run.app/file_transfer"
+          - url_vendas: "https://function-vendas-load-bigquery-804705767212.europe-west1.run.app/vendas_load_bigquery"
+          - url_vendedores: "https://function-vendedores-load-bigquery-804705767212.europe-west1.run.app/vendedores_load_bigquery"
+          - url_import: "https://function-import-file-804705767212.europe-west1.run.app/import_file"
+          - url_processed: "https://function-processed-files-804705767212.europe-west1.run.app/processed_files"
+
+    - try_catch_wrapper:
+        try:
+          steps:
+            - call_file_transfer:
+                call: http.post
+                args:
+                  url: ${url_transfer}
+                  auth:
+                    type: OIDC
+                  headers:
+                    Content-Type: "application/json"
+                  body: {}
+                  timeout: 1800
+                result: transfer_result
+
+            - parallel_load:
+                parallel:
+                  shared: [vendas_res, vendedores_res]
+                  branches:
+                    - load_vendas:
+                        steps:
+                          - run_vendas:
+                              call: http.post
+                              args:
+                                url: ${url_vendas}
+                                auth:
+                                  type: OIDC
+                                headers:
+                                  Content-Type: "application/json"
+                                body: {}
+                                timeout: 1800
+                    - load_vendedores:
+                        steps:
+                          - run_vendedores:
+                              call: http.post
+                              args:
+                                url: ${url_vendedores}
+                                auth:
+                                  type: OIDC
+                                headers:
+                                  Content-Type: "application/json"
+                                body: {}
+                                timeout: 1800
+
+            - run_sp_canais:
+                call: googleapis.bigquery.v2.jobs.query
+                args:
+                  projectId: ${project_id}
+                  body:
+                    useLegacySql: false
+                    query: "CALL `SILVER.sp_merge_canais`()"
+
+            - run_sp_lojas:
+                call: googleapis.bigquery.v2.jobs.query
+                args:
+                  projectId: ${project_id}
+                  body:
+                    useLegacySql: false
+                    query: "CALL `SILVER.sp_merge_lojas`()"
+
+            - run_sp_vendedores:
+                call: googleapis.bigquery.v2.jobs.query
+                args:
+                  projectId: ${project_id}
+                  body:
+                    useLegacySql: false
+                    query: "CALL `SILVER.sp_merge_vendedores`()"
+
+            - run_sp_fato_vendas:
+                call: googleapis.bigquery.v2.jobs.query
+                args:
+                  projectId: ${project_id}
+                  body:
+                    useLegacySql: false
+                    query: "CALL `SILVER.sp_carga_vendas_diarias`()"
+
+            - call_import_file:
+                call: http.post
+                args:
+                  url: ${url_import}
+                  auth:
+                    type: OIDC
+                  headers:
+                    Content-Type: "application/json"
+                  body: {}
+                  timeout: 1800
+
+            - call_processed_files:
+                call: http.post
+                args:
+                  url: ${url_processed}
+                  auth:
+                    type: OIDC
+                  headers:
+                    Content-Type: "application/json"
+                  body: {}
+                  timeout: 1800
+
+            - log_workflow_success:
+                call: sys.log
+                args:
+                  data: "PIPELINE_FINALIZADO_COM_SUCESSO"
+                  severity: INFO
+                next: end_workflow
+
+        except:
+          as: e
+          steps:
+            - log_workflow_error:
+                call: sys.log
+                args:
+                  data: ${"PIPELINE_FALHOU - " + e.message}
+                  severity: ERROR
+            - raise_error:
+                raise: ${e}
+
+    - end_workflow:
+        return:
+          message: "Pipeline finalizado com sucesso."
+          resultado_final: "Todas as procedures e funções de fecho foram executadas."
